@@ -35,7 +35,7 @@ h1 { margin: 0 0 1rem; font-size: clamp(2.45rem, 6vw, 4rem); line-height: 1.04; 
 h2 { margin: 0 0 1.25rem; font-size: 1.35rem; line-height: 1.16; letter-spacing: -.035em; }
 p { line-height: 1.55; }
 .muted, .intro > p { color: var(--muted); }
-.welcome, .dashboard { display: grid; align-items: start; gap: clamp(2.5rem, 8vw, 7rem); }
+.welcome, .dashboard { display: grid; align-items: start; gap: clamp(2rem, 5vw, 4.5rem); }
 .welcome { grid-template-columns: minmax(0, 1fr) minmax(18rem, .68fr); }
 .intro h1 { font-size: clamp(4rem, 9vw, 7.25rem); line-height: .87; letter-spacing: -.064em; }
 .intro > p { margin: 1.5rem 0 2.2rem; font-size: 1.12rem; max-width: 28rem; }
@@ -99,6 +99,7 @@ button:not(:disabled, [aria-disabled="true"]):active, .mobile-cta:active { filte
 .actions, .poll-status { display: flex; align-items: center; gap: .55rem; }
 .actions input { flex: 1; }
 .actions button { flex-shrink: 0; }
+.dashboard .actions { flex-wrap: wrap; }
 .poll-card { margin-inline: auto; max-width: 47rem; }
 .poll-card h1 { font-size: clamp(2.5rem, 6vw, 4.35rem); margin: 1.2rem 0 2rem; }
 .poll-status { justify-content: space-between; }
@@ -112,6 +113,7 @@ fieldset { padding: 0; margin: 0; border: 0; min-inline-size: 0; display: grid; 
 .result:has(input:disabled) { cursor: default; }
 .result-label { display: grid; grid-template-columns: 1.35rem 1fr auto; gap: .6rem; align-items: start; overflow-wrap: anywhere; }
 .result input { width: 1rem; height: 1rem; margin: .08rem 0; accent-color: var(--blue); }
+.result-label strong { text-align: right; }
 meter { width: 100%; height: .45rem; }
 .result meter { width: auto; margin-inline-start: 1.95rem; }
 meter::-webkit-meter-bar { background: #e3e5ef; border: 0; border-radius: 0; }

@@ -302,9 +302,14 @@ function App() {
         if (email) {
           run(async () => {
             await api('/logout', 'POST')
+            if (page !== 'home') {
+              location.replace('/?signin')
+              return
+            }
             setSignup(false)
             setSignedOut(true)
             setEmail('')
+            window.scrollTo(0, 0)
           })
         } else if (page === 'home') {
           setSignup(false)
