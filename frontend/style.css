@@ -68,6 +68,7 @@ button.secondary { background: transparent; color: var(--ink); border-color: #a8
 button.secondary:hover:not(:disabled) { background: var(--blue-tint); }
 button.text-button { background: transparent; color: var(--blue); padding-inline: 0; text-align: left; text-decoration: underline; text-underline-offset: .2em; margin-top: .45rem; }
 button.text-button:hover:not(:disabled) { background: transparent; color: #2331a5; }
+button:not(:disabled, [aria-disabled="true"]):active, .mobile-cta:active { filter: brightness(.87); }
 
 .account-button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 44px; min-width: 9rem; }
 .account-button[aria-busy="true"] { cursor: wait; }
@@ -76,6 +77,7 @@ button.text-button:hover:not(:disabled) { background: transparent; color: #2331a
 .account-icons span:last-child, .account-button[data-signed-in="true"] .account-icons span:first-child { opacity: 0; }
 .account-button[data-signed-in="true"] .account-icons span:last-child { opacity: 1; }
 @media (prefers-reduced-motion: no-preference) {
+  button:not(:disabled, [aria-disabled="true"]):active, .mobile-cta:active { scale: .97; }
   .account-icons span { filter: blur(0); transition: opacity 140ms ease, filter 140ms ease; }
   .account-icons span:last-child { filter: blur(2px); }
   .account-button[data-signed-in="true"] .account-icons span:first-child { filter: blur(2px); }

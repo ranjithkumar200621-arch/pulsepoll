@@ -338,4 +338,15 @@ function App() {
   </>
 }
 
+root.addEventListener('click', event => {
+  const control = event.target.closest('button:not(:disabled, [aria-disabled="true"]), .mobile-cta')
+  if (!control || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  control.getAnimations().find(animation => animation.id === 'button-press')?.cancel()
+  control.animate([
+    { scale: .97 },
+    { scale: 1.035, offset: .55 },
+    { scale: 1 },
+  ], { id: 'button-press', duration: 210, easing: 'ease-out' })
+}, { capture: true })
+
 createRoot(root).render(<App />)
