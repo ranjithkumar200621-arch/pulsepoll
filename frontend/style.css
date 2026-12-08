@@ -149,3 +149,17 @@ footer > a { color: var(--muted); }
     text-align: center; padding: .75rem; color: #fff; background: var(--blue);
     border-radius: var(--control-radius); font-weight: 650; text-decoration: none; }
 }
+.account-nav { gap: clamp(.6rem, 3vw, 1.25rem); }
+.account-nav a { font-size: .9rem; }
+.owner-actions { flex-wrap: wrap; }
+button.danger { color: #95291e; background: transparent; border-color: #ad4d41; }
+button.danger:hover:not(:disabled) { color: #7b2219; background: #fbe9e7; }
+.profile dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .65rem 1rem; margin: 1.5rem 0; }
+.profile dt { font-weight: 650; }
+.profile dd { margin: 0; overflow-wrap: anywhere; }
+.profile details { border-top: 1px solid var(--line); padding-top: 1rem; }
+.profile summary { color: #95291e; cursor: pointer; font-weight: 650; }
+.profile textarea { width: 100%; padding: .65rem .75rem; border: 1px solid #a8abb9; border-radius: var(--control-radius); font: inherit; resize: vertical; }
+@media (max-width: 25rem) {
+  .account-button { min-width: 0; padding-inline: .65rem; }
+}

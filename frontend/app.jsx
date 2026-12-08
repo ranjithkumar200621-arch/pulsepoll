@@ -44,6 +44,7 @@ function Account({ onEmail, signup, setSignup }) {
   function submit(event) {
     event.preventDefault()
     const data = Object.fromEntries(new FormData(event.currentTarget))
+    if (!signup) delete data.username
     run(async () => {
       await api(signup ? '/signup' : '/login', 'POST', data)
       const { email } = await api('/session')
@@ -55,6 +56,11 @@ function Account({ onEmail, signup, setSignup }) {
     <h2>{signup ? 'Create your account' : 'Sign in to create a poll'}</h2>
     <form onSubmit={submit}>
       <label>Email<input name="email" type="email" autoComplete="email" required maxLength={254} /></label>
+      {signup && <label>Username<input name="username" autoComplete="username" autoCapitalize="none"
+        required minLength={3} maxLength={24} pattern="[A-Za-z][A-Za-z0-9_]{2,23}"
+        aria-describedby="username-hint" />
+        <small id="username-hint" className="muted">3–24 letters, numbers, or underscores. Start with a letter.</small>
+      </label>}
       <label>Password<input name="password" type="password" minLength={signup ? 8 : undefined} maxLength={72}
         aria-describedby={signup ? 'password-hint' : undefined}
         autoComplete={signup ? 'new-password' : 'current-password'} required />
@@ -152,6 +158,10 @@ function Poll({ id, email }) {
         const update = JSON.parse(event.data)
         setPoll(current => update.version >= current.version ? update : current)
       })
+      stream.addEventListener('deleted', () => {
+        stream.close()
+        setLoadError('This poll was deleted.')
+      })
       stream.onerror = () => setConnected(false)
     }).catch(err => active && setLoadError(err.message))
     return () => { active = false; stream?.close() }
@@ -222,12 +232,60 @@ function Poll({ id, email }) {
       </div>
       <span className="muted" role="status">{copyStatus}</span>
     </div>
-    {owner && <button className="secondary" disabled={busy} onClick={() => run(async () => {
+    {owner && <div className="actions owner-actions"><button className="secondary" disabled={busy} onClick={() => run(async () => {
       await api(path, 'PATCH', { closed: !poll.closed })
       const latest = await api(path)
       setPoll(current => latest.poll.version >= current.version ? latest.poll : current)
-    })}>{poll.closed ? 'Reopen poll' : 'Close poll'}</button>}
+    })}>{poll.closed ? 'Reopen poll' : 'Close poll'}</button>
+      <button className="danger" disabled={busy} onClick={() => {
+        if (!window.confirm('Permanently delete this poll and its votes?')) return
+        run(async () => {
+          await api(path, 'DELETE')
+          location.replace('/')
+        })
+      }}>Delete poll</button>
+    </div>}
   </article>
+}
+
+function Profile({ email }) {
+  const [account, setAccount] = useState(null)
+  const { busy, error, run } = useAction()
+  useEffect(() => {
+    if (email) run(async () => setAccount(await api('/profile')))
+  }, [email])
+  return <section className="card profile">
+    <h1>Profile</h1>
+    <ErrorMessage>{error}</ErrorMessage>
+    {email === '' && <a href="/?signin">Sign in to view your profile</a>}
+    {email !== '' && !account && !error && <p role="status">Loading profile…</p>}
+    {account && <>
+      <dl>
+        <dt>Email</dt><dd>{account.email}</dd>
+        <dt>Username</dt><dd>{account.username || 'Not set'}</dd>
+        {account.created && new Date(account.created).getFullYear() > 1 && <>
+          <dt>Joined</dt><dd>{new Date(account.created).toLocaleDateString()}</dd>
+        </>}
+      </dl>
+      <details open={account.deleting || undefined}>
+        <summary>Delete account</summary>
+        <p>This permanently deletes your account, your polls, and the results for those polls. Your reason is required for confirmation and is not saved.</p>
+        <form onSubmit={event => {
+          event.preventDefault()
+          if (!window.confirm('Permanently delete your account and all polls you created?')) return
+          const data = Object.fromEntries(new FormData(event.currentTarget))
+          run(async () => {
+            await api('/profile', 'DELETE', data)
+            location.replace('/')
+          })
+        }}>
+          <label>Reason for leaving<textarea name="reason" rows={3} required maxLength={500} /></label>
+          <label>Confirm password<input name="password" type="password" autoComplete="current-password" required maxLength={72} /></label>
+          <button className="danger" disabled={busy}>{busy ? 'Deleting…' : 'Permanently delete account'}</button>
+        </form>
+      </details>
+    </>}
+  </section>
 }
 
 function Info() {
@@ -240,7 +298,7 @@ function Info() {
   return <section className="card">
     <h1>{privacy ? 'Privacy' : 'Terms'}</h1>
     {privacy ? <>
-      <p>PulsePoll stores creator email addresses, hashed passwords, polls, and vote totals. A stored browser identifier helps prevent repeat votes from the same browser.</p>
+      <p>PulsePoll stores creator email addresses, usernames, hashed passwords, polls, and vote totals. A stored browser identifier helps prevent repeat votes from the same browser. Creators can delete their account and polls from their profile.</p>
       <p>Cookies keep you signed in and remember your voting browser. The site can count page visits in aggregate without storing IP addresses or individual browsing histories in analytics. PulsePoll includes no third-party analytics scripts.</p>
       <p>Anyone with a poll link can view that poll. Avoid putting private information in questions or answers.</p>
     </> : <>
@@ -295,6 +353,8 @@ function App() {
   return <>
     <header><nav className="shell">
       <a className="brand" href="/"><span className="brand-dot" aria-hidden="true" />PulsePoll</a>
+      <div className="actions account-nav">
+      {email && <a href="/profile">Profile</a>}
       {email !== null && <button className="secondary account-button"
         data-signed-in={Boolean(email)} data-confirmed={!email && signedOut}
         aria-busy={busy} aria-disabled={busy} onClick={() => {
@@ -323,10 +383,11 @@ function App() {
           {email ? busy ? 'Signing out…' : 'Sign out' : 'Sign in'}
         </span>
       </button>}
+      </div>
     </nav></header>
     <main className="shell">
       <ErrorMessage>{error}</ErrorMessage>
-      {id ? <Poll id={id} email={email} /> : page !== 'home' ? <Info /> : <>
+      {id ? <Poll id={id} email={email} /> : page === 'profile' ? <Profile email={email} /> : page !== 'home' ? <Info /> : <>
         {email ? <><h1 className="workspace-title">Poll workspace</h1><Dashboard /></> :
           <div className="welcome">
             <Intro />

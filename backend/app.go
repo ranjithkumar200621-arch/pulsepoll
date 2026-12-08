@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -115,19 +116,54 @@ func (a *app) viewer(c *gin.Context) string {
 	return value
 }
 
-func (a *app) owner(c *gin.Context) (string, error) {
+type accountRecord struct {
+	Email     string    `bson:"_id" json:"email"`
+	Username  string    `json:"username"`
+	Created   time.Time `json:"created"`
+	Principal string    `json:"-"`
+	Hash      string    `json:"-"`
+	Deleting  bool      `json:"-"`
+}
+
+var usernamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{2,23}$`)
+
+func (u accountRecord) ownerID() string {
+	if u.Principal != "" {
+		return u.Principal
+	}
+	return u.Email
+}
+
+func (a *app) currentAccount(c *gin.Context) (accountRecord, error) {
+	var user accountRecord
 	value := a.readCookie(c, "session")
 	if value == "" {
-		return "", nil
+		return user, nil
 	}
-	var session struct{ Owner string }
-	err := a.sessions.FindOne(c.Request.Context(), bson.M{
+	ctx := c.Request.Context()
+	var session struct{ Owner, Principal string }
+	err := a.sessions.FindOne(ctx, bson.M{
 		"_id": fingerprint(value), "expires": bson.M{"$gt": time.Now()},
 	}).Decode(&session)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return "", nil
+		return user, nil
 	}
-	return session.Owner, err
+	if err != nil {
+		return user, err
+	}
+	err = a.users.FindOne(ctx, bson.M{"_id": session.Owner}).Decode(&user)
+	if errors.Is(err, mongo.ErrNoDocuments) || (err == nil && user.Principal != session.Principal) {
+		return accountRecord{}, nil
+	}
+	return user, err
+}
+
+func (a *app) owner(c *gin.Context) (string, error) {
+	user, err := a.currentAccount(c)
+	if user.Deleting {
+		return "", err
+	}
+	return user.ownerID(), err
 }
 
 func (a *app) requireOwner(c *gin.Context) (string, bool) {
@@ -148,18 +184,7 @@ func parse(c *gin.Context, value any) bool {
 	return true
 }
 
-func (a *app) account(c *gin.Context) {
-	var input struct{ Email, Password string }
-	if !parse(c, &input) {
-		return
-	}
-	email := strings.ToLower(strings.TrimSpace(input.Email))
-	if len(email) > 254 || strings.Count(email, "@") != 1 ||
-		strings.HasPrefix(email, "@") || strings.HasSuffix(email, "@") ||
-		strings.ContainsAny(email, " \t\r\n") || len(input.Password) < 8 || len(input.Password) > 72 {
-		fail(c, 400, "Enter an email and a password of 8–72 bytes.")
-		return
-	}
+func (a *app) allowAccountAttempt(c *gin.Context, email string) bool {
 	ctx := c.Request.Context()
 	// Expiring counters are shared by all replicas.
 	limit := redis.NewScript(`
@@ -177,22 +202,50 @@ return 0
 	}).Int()
 	if err != nil {
 		fail(c, 503, "Account service unavailable.")
-		return
+		return false
 	}
 	if blocked != 0 {
 		fail(c, 429, "Too many attempts. Try again in a minute.")
-		return
+		return false
 	}
 
+	return true
+}
+
+func (a *app) account(c *gin.Context) {
+	var input struct{ Email, Password, Username string }
+	if !parse(c, &input) {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(input.Email))
+	if len(email) > 254 || strings.Count(email, "@") != 1 ||
+		strings.HasPrefix(email, "@") || strings.HasSuffix(email, "@") ||
+		strings.ContainsAny(email, " \t\r\n") || len(input.Password) < 8 || len(input.Password) > 72 {
+		fail(c, 400, "Enter an email and a password of 8–72 bytes.")
+		return
+	}
+	ctx := c.Request.Context()
+	if !a.allowAccountAttempt(c, email) {
+		return
+	}
+	var err error
+
+	var principal string
 	if c.FullPath() == "/api/signup" {
+		username := strings.ToLower(strings.TrimSpace(input.Username))
+		if !usernamePattern.MatchString(username) {
+			fail(c, 400, "Use 3–24 letters, numbers, or underscores, starting with a letter.")
+			return
+		}
+		principal = token()
 		hash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
 		if err != nil {
 			fail(c, 500, "Could not create your account.")
 			return
 		}
-		_, err = a.users.InsertOne(ctx, bson.M{"_id": email, "hash": string(hash)})
+		_, err = a.users.InsertOne(ctx, accountRecord{Email: email, Username: username, Hash: string(hash), Principal: principal, Created: time.Now().UTC()})
 		if mongo.IsDuplicateKeyError(err) {
-			fail(c, 409, "That email already has an account.")
+			fail(c, 409, "That email or username is already in use.")
 			return
 		}
 		if err != nil {
@@ -200,20 +253,21 @@ return 0
 			return
 		}
 	} else {
-		var user struct{ Hash string }
+		var user accountRecord
 		err := a.users.FindOne(ctx, bson.M{"_id": email}).Decode(&user)
 		if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 			fail(c, 503, "Account service unavailable.")
 			return
 		}
-		if err != nil || bcrypt.CompareHashAndPassword([]byte(user.Hash), []byte(input.Password)) != nil {
+		if err != nil || user.Deleting || bcrypt.CompareHashAndPassword([]byte(user.Hash), []byte(input.Password)) != nil {
 			fail(c, 401, "Email or password is incorrect.")
 			return
 		}
+		principal = user.Principal
 	}
 	session := token()
 	_, err = a.sessions.InsertOne(ctx, bson.M{
-		"_id": fingerprint(session), "owner": email, "expires": time.Now().Add(sessionLifetime),
+		"_id": fingerprint(session), "owner": email, "principal": principal, "expires": time.Now().Add(sessionLifetime),
 	})
 	if err != nil {
 		fail(c, 503, "Could not start your session. Try signing in.")
@@ -231,6 +285,88 @@ func (a *app) logout(c *gin.Context) {
 		}
 	}
 	a.cookie(c, "session", "", -time.Second)
+	c.Status(204)
+}
+
+func (a *app) profile(c *gin.Context) {
+	user, err := a.currentAccount(c)
+	if err != nil {
+		fail(c, 503, "Account service unavailable.")
+		return
+	}
+	if user.Email == "" {
+		fail(c, 401, "Sign in to view your profile.")
+		return
+	}
+	c.JSON(200, gin.H{"email": user.Email, "username": user.Username,
+		"created": user.Created, "deleting": user.Deleting})
+}
+
+func (a *app) deleteAccount(c *gin.Context) {
+	var input struct{ Reason, Password string }
+	if !parse(c, &input) {
+		return
+	}
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" || utf8.RuneCountInString(reason) > 500 || len(input.Password) == 0 || len(input.Password) > 72 {
+		fail(c, 400, "Enter your password and a reason of 1–500 characters.")
+		return
+	}
+	user, err := a.currentAccount(c)
+	if err != nil {
+		fail(c, 503, "Account service unavailable.")
+		return
+	}
+	if user.Email == "" {
+		fail(c, 401, "Sign in to delete your account.")
+		return
+	}
+	if !a.allowAccountAttempt(c, user.Email) {
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(user.Hash), []byte(input.Password)) != nil {
+		fail(c, 403, "Password is incorrect.")
+		return
+	}
+	ctx := c.Request.Context()
+	filter := bson.M{"_id": user.Email, "hash": user.Hash}
+	// Block new authenticated operations before cleanup. The current session can retry cleanup.
+	result, err := a.users.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"deleting": true}})
+	if err == nil && result.MatchedCount > 0 {
+		_, err = a.polls.DeleteMany(ctx, bson.M{"owner": user.ownerID()})
+		if err == nil {
+			_, err = a.users.DeleteOne(ctx, filter)
+		}
+	}
+	if err != nil {
+		fail(c, 503, "Deletion could not finish. Retry from your profile.")
+		return
+	}
+	// Account lookup revokes sessions immediately, even if removing the records fails.
+	sessionFilter := bson.M{"owner": user.Email, "principal": user.Principal}
+	if user.Principal == "" {
+		sessionFilter["principal"] = bson.M{"$in": bson.A{"", nil}}
+	}
+	if _, err := a.sessions.DeleteMany(ctx, sessionFilter); err != nil {
+		log.Printf("remove revoked sessions: %v", err)
+	}
+	a.cookie(c, "session", "", -time.Second)
+	c.Status(204)
+}
+
+func (a *app) deletePoll(c *gin.Context) {
+	owner, ok := a.requireOwner(c)
+	if !ok {
+		return
+	}
+	var p poll
+	err := a.polls.FindOneAndDelete(c.Request.Context(), bson.M{"_id": c.Param("id"), "owner": owner},
+		options.FindOneAndDelete().SetProjection(bson.M{"voters": 0})).Decode(&p)
+	if err != nil {
+		pollError(c, err)
+		return
+	}
+	a.publish(poll{ID: p.ID, Version: p.Version + 1})
 	c.Status(204)
 }
 
@@ -272,6 +408,17 @@ func (a *app) create(c *gin.Context) {
 	p := poll{ID: token(), Owner: owner, Question: question, Options: input.Options,
 		Counts: make([]int, len(input.Options)), Created: time.Now().UTC()}
 	if _, err := a.polls.InsertOne(c.Request.Context(), p); err != nil {
+		fail(c, 503, "Could not create poll.")
+		return
+	}
+	// A creation already in flight can insert after account deletion starts.
+	currentOwner, err := a.owner(c)
+	if err != nil || currentOwner != owner {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := a.polls.DeleteOne(ctx, bson.M{"_id": p.ID, "owner": owner}); err != nil {
+			log.Printf("clean up unowned poll: %v", err)
+		}
 		fail(c, 503, "Could not create poll.")
 		return
 	}
@@ -465,6 +612,11 @@ func (a *app) watch(c *gin.Context) {
 	refresh, cancel := context.WithTimeout(ctx, 5*time.Second)
 	p, err := a.load(refresh, id)
 	cancel()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		c.Header("Content-Type", "text/event-stream")
+		c.SSEvent("deleted", gin.H{"deleted": true})
+		return
+	}
 	if err != nil {
 		pollError(c, err)
 		return
@@ -506,8 +658,19 @@ func (a *app) watch(c *gin.Context) {
 			refresh, cancel := context.WithTimeout(ctx, 5*time.Second)
 			p, err = a.load(refresh, id)
 			cancel()
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				c.SSEvent("deleted", gin.H{"deleted": true})
+				flush()
+				return
+			}
 		}
 		if err == nil && p.Version > version {
+			if p.Question == "" {
+				_ = writer.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				c.SSEvent("deleted", gin.H{"deleted": true})
+				flush()
+				return
+			}
 			if !send(p) {
 				return
 			}
@@ -550,6 +713,12 @@ func Run(assets fs.FS) {
 	}
 	_, err = a.polls.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys: bson.D{{Key: "owner", Value: 1}, {Key: "created", Value: -1}, {Key: "_id", Value: -1}},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, err = a.users.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "username", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true),
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -617,18 +786,21 @@ func Run(assets fs.FS) {
 	r.POST("/api/login", a.account)
 	r.POST("/api/logout", a.logout)
 	r.GET("/api/session", func(c *gin.Context) {
-		owner, err := a.owner(c)
+		user, err := a.currentAccount(c)
 		if err != nil {
 			fail(c, 503, "Account service unavailable.")
 			return
 		}
-		c.JSON(200, gin.H{"email": owner})
+		c.JSON(200, gin.H{"email": user.Email})
 	})
+	r.GET("/api/profile", a.profile)
+	r.DELETE("/api/profile", a.deleteAccount)
 	r.GET("/api/polls", a.list)
 	r.POST("/api/polls", a.create)
 	r.GET("/api/polls/:id", a.get)
 	r.POST("/api/polls/:id/vote", a.vote)
 	r.PATCH("/api/polls/:id", a.manage)
+	r.DELETE("/api/polls/:id", a.deletePoll)
 	r.GET("/api/polls/:id/live", a.watch)
 	a.site(r, assets)
 	r.GET("/healthz", func(c *gin.Context) { c.Status(http.StatusNoContent) })
@@ -658,7 +830,7 @@ func (a *app) site(r *gin.Engine, assets fs.FS) {
 	contact := os.Getenv("CONTACT_EMAIL")
 	metrics := os.Getenv("ANALYTICS") == "true"
 	page := func(c *gin.Context, status int, name, title, description string) {
-		if origin == "" || name == "poll" || name == "thanks" || status != 200 {
+		if origin == "" || name == "poll" || name == "thanks" || name == "profile" || status != 200 {
 			c.Header("X-Robots-Tag", "noindex")
 		}
 		c.Header("Cache-Control", "no-cache")
@@ -719,6 +891,9 @@ func (a *app) site(r *gin.Engine, assets fs.FS) {
 	}
 	r.GET("/p/:id", pollPage)
 	r.GET("/p/:id/thanks", pollPage)
+	r.GET("/profile", func(c *gin.Context) {
+		page(c, 200, "profile", "Profile · PulsePoll", "Manage your PulsePoll account.")
+	})
 	r.GET("/privacy", func(c *gin.Context) {
 		page(c, 200, "privacy", "Privacy · PulsePoll", "How PulsePoll handles accounts, votes, and cookies.")
 	})

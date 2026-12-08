@@ -29,12 +29,16 @@ async function request(jar, path, status, data, method = data ? 'POST' : 'GET', 
 
 try {
   const credentials = { email: 'test-' + crypto.randomUUID() + '@example.test', password: 'test-password' }
+  const username = 'test_' + crypto.randomUUID().replaceAll('-', '').slice(0, 14)
   const input = { question: 'Where should we meet?', options: ['Library', 'Cafe'] }
   await request(guest, '/polls', 401, input)
   await request(guest, '/signup', 400, { ...credentials, role: 'admin' })
   await request(guest, '/admin', 404)
   await request(guest, '/polls/invalid-id', 404)
-  await request(owner, '/signup', 200, credentials)
+  await request(owner, '/signup', 400, { ...credentials, username: '1 invalid' })
+  await request(owner, '/signup', 200, { ...credentials, username: username.toUpperCase() })
+  await request({}, '/profile', 401)
+  assert.equal((await request(owner, '/profile', 200)).username, username)
   await request(owner, '/polls', 400, { ...input, options: ['Cafe', ' cafe '] })
   const poll = await request(owner, '/polls', 201, input)
   const path = '/polls/' + poll.id
@@ -71,8 +75,11 @@ try {
   assert.equal((await request(guest, path, 200)).voted, true)
   await request(guest, path, 401, { closed: true }, 'PATCH')
   const other = {}
-  await request(other, '/signup', 200, { ...credentials, email: 'other-' + credentials.email })
+  const otherCredentials = { ...credentials, email: 'other-' + credentials.email }
+  await request(other, '/signup', 409, { ...otherCredentials, username })
+  await request(other, '/signup', 200, { ...otherCredentials, username: username + '_alt' })
   await request(other, path, 404, { closed: true }, 'PATCH')
+  await request(other, path, 404, {}, 'DELETE')
   await request(owner, path, 204, { closed: true }, 'PATCH')
   assert.equal((await snapshot()).closed, true)
   await request({}, path + '/vote', 409, { choice: 1 })
@@ -81,7 +88,19 @@ try {
   await request(owner, '/logout', 204, {})
   await request(owner, path, 401, { closed: true }, 'PATCH')
   await request(owner, '/login', 200, credentials)
-  console.log('Passed: signup, login, create, share, validation, live votes, duplicate rejection, close/reopen, and logout.')
+  await request(owner, path, 204, {}, 'DELETE')
+  assert.deepEqual(await snapshot(), { deleted: true })
+  assert.equal((await fetch(second + '/p/' + poll.id)).status, 404)
+  const retained = await request(owner, '/polls', 201, input)
+  const otherSession = {}
+  await request(otherSession, '/login', 200, credentials)
+  await request(owner, '/profile', 400, { reason: ' ', password: credentials.password }, 'DELETE')
+  await request(owner, '/profile', 403, { reason: 'Testing account cleanup', password: 'incorrect' }, 'DELETE')
+  await request(owner, '/profile', 204, { reason: 'Testing account cleanup', password: credentials.password }, 'DELETE')
+  await request(otherSession, '/profile', 401)
+  await request(otherSession, '/polls/' + retained.id, 404)
+  await request(owner, '/login', 401, credentials)
+  console.log('Passed: signup, unique usernames, profiles, live voting, owner-only poll deletion, account deletion, and session revocation.')
 } finally {
   await stream?.cancel()
 }
