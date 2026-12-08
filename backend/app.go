@@ -689,6 +689,7 @@ func (a *app) site(r *gin.Engine, assets fs.FS) {
 		log.Fatal(err)
 	}
 	r.StaticFS("/assets", http.FS(static))
+	r.StaticFileFS("/fonts/geist.woff2", "fonts/geist.woff2", http.FS(assets))
 	r.StaticFileFS("/favicon.svg", "favicon.svg", http.FS(assets))
 	r.StaticFileFS("/social.png", "social.png", http.FS(assets))
 	r.GET("/", func(c *gin.Context) {

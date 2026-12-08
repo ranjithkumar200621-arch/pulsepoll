@@ -39,8 +39,7 @@ function ErrorMessage({ children }) {
   return children ? <p className="error" role="alert">{children}</p> : null
 }
 
-function Account({ onEmail }) {
-  const [signup, setSignup] = useState(true)
+function Account({ onEmail, signup, setSignup }) {
   const { busy, error, run } = useAction()
   function submit(event) {
     event.preventDefault()
@@ -270,8 +269,25 @@ function Footer() {
   </footer>
 }
 
+function Intro() {
+  return <div className="intro">
+    <h1>Put it<br className="hero-break" /> to a vote.</h1>
+    <p>Create a poll, share the link, and see where everyone lands.</p>
+    <figure className="poll-preview">
+      <figcaption>Example poll <span>24 votes</span></figcaption>
+      <h2>What should we review next?</h2>
+      <div><span>Practice questions</span><strong>71%</strong></div>
+      <meter min="0" max="100" value="71" aria-label="Practice questions vote share" />
+      <div><span>Key concepts</span><strong>29%</strong></div>
+      <meter min="0" max="100" value="29" aria-label="Key concepts vote share" />
+    </figure>
+  </div>
+}
+
 function App() {
   const [email, setEmail] = useState(null)
+  const [signup, setSignup] = useState(() => !new URLSearchParams(location.search).has('signin'))
+  const [signedOut, setSignedOut] = useState(false)
   const { busy, error, run } = useAction()
   const id = page === 'poll' || page === 'thanks' ? location.pathname.split('/')[2] : ''
   useEffect(() => { run(async () => setEmail((await api('/session')).email)) }, [])
@@ -279,17 +295,39 @@ function App() {
   return <>
     <header><nav className="shell">
       <a className="brand" href="/"><span className="brand-dot" aria-hidden="true" />PulsePoll</a>
-      {email && <button className="secondary" disabled={busy} onClick={() => run(async () => {
-        await api('/logout', 'POST')
-        setEmail('')
-      })}>Sign out</button>}
+      {email !== null && <button className="secondary account-button"
+        data-signed-in={Boolean(email)} data-confirmed={!email && signedOut}
+        aria-busy={busy} aria-disabled={busy} onClick={() => {
+        if (busy) return
+        if (email) {
+          run(async () => {
+            await api('/logout', 'POST')
+            setSignup(false)
+            setSignedOut(true)
+            setEmail('')
+          })
+        } else if (page === 'home') {
+          setSignup(false)
+          document.querySelector('#account input')?.focus()
+        } else {
+          location.assign('/?signin')
+        }
+      }}>
+        <span className="account-icons" aria-hidden="true"><span>↪</span><span>↩</span></span>
+        <span className="account-action" key={email ? 'out' : 'in'}>
+          {email ? busy ? 'Signing out…' : 'Sign out' : 'Sign in'}
+        </span>
+      </button>}
     </nav></header>
     <main className="shell">
       <ErrorMessage>{error}</ErrorMessage>
       {id ? <Poll id={id} email={email} /> : page !== 'home' ? <Info /> : <>
-        <div className="intro"><h1>Put it to a vote.</h1><p>Create a poll, share the link, and watch the votes come in.</p></div>
-        {email === null ? !error && <p role="status">Loading account…</p> :
-          email ? <Dashboard /> : <Account onEmail={setEmail} />}
+        {email ? <><h1 className="workspace-title">Poll workspace</h1><Dashboard /></> :
+          <div className="welcome">
+            <Intro />
+            {email === null ? !error && <p role="status">Loading account…</p> :
+              <Account onEmail={setEmail} signup={signup} setSignup={setSignup} />}
+          </div>}
         {email === '' && <a className="mobile-cta" href="#account" onClick={event => {
           event.preventDefault()
           document.querySelector('#account input')?.focus()
